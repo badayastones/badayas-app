@@ -6,7 +6,7 @@
 <style>
 :root{color-scheme:light;--ink:#22302f;--stone:#eceeeb;--card:#fff;--line:#cfd4ce;--brand:#1f5c55;--late:#a3361f}
 *{box-sizing:border-box}body{margin:0;font:15px/1.45 Archivo,system-ui,sans-serif;background:var(--stone);color:var(--ink)}
-header{background:var(--brand);color:#fff;padding:12px 16px;display:flex;gap:8px;align-items:center}header b{flex:1;font-stretch:115%;font-size:18px}
+header{background:var(--brand);color:#fff;padding:12px 16px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}header b{flex:1;font-stretch:115%;font-size:18px}
 main{max-width:860px;margin:auto;padding:16px}h2{font-size:17px;margin:22px 0 8px}
 input,select,button{font:inherit;padding:9px;border:1px solid var(--line);border-radius:4px;width:100%;background:#fff;color:var(--ink)}
 button{background:var(--brand);color:#fff;border:0;width:auto;cursor:pointer}
@@ -33,7 +33,7 @@ async function start(){
   if(!session){$('#nav').innerHTML='';app.innerHTML=`<form class="box" id="f"><h2>Sign in</h2><p><input name="email" type="email" placeholder="Email" required></p><p><input name="password" type="password" placeholder="Password" required></p><button>Sign in</button></form>`;
     $('#f').onsubmit=async e=>{e.preventDefault();await q(db.auth.signInWithPassword(vals(e.target)));start()};return}
   me=await q(db.from('employees').select('*').eq('id',session.user.id).maybeSingle());
-  $('#nav').innerHTML=`<button onclick="home()">Dashboard</button> ${me.role==='super_admin'?'<button onclick="staff()">Staff</button> ':''}<button onclick="db.auth.signOut().then(start)">Sign out</button>`;
+  $('#nav').innerHTML=`<button onclick="home()">Dashboard</button> <button onclick="issues()">Issues</button> ${me.role==='super_admin'?'<button onclick="staff()">Staff</button> ':''}<button onclick="db.auth.signOut().then(start)">Sign out</button>`;
   if(!me||!me.active){app.textContent='This account has no access. Ask the Super Admin.';return}
   home();
 }
@@ -45,10 +45,10 @@ async function home(){
   const sum=(a,k)=>a.reduce((t,x)=>t+Number(x[k]),0), by=Object.fromEntries(bal.map(b=>[b.id,b]));
   const cards=[['Order value',sum(bal,'billing')],['Received',sum(bal,'received')],['Outstanding',sum(bal,'outstanding')],['Overdue',sum(dues.filter(d=>d.overdue),'pending')],['Due in 7 days',sum(dues.filter(d=>d.due_on>=day()&&d.due_on<=day(7)),'pending')]];
   app.innerHTML=`<div class="grid">${cards.map(c=>`<div class="box">${c[0]}<div class="fig ${c[0]==='Overdue'?'late':''}">${rs(c[1])}</div></div>`).join('')}</div>
-  ${admin()?'<button onclick="newOrder()">Add order</button>':''}<h2>Collections to follow up</h2><div id="fu"></div><h2>Projects</h2><input id="s" placeholder="Search name, mobile or project ID"><div id="list"></div>`;
+  ${admin()?'<button onclick="newOrder()">Add order</button>':''}<div id="iss"></div><h2>Collections to follow up</h2><div id="fu"></div><h2>Projects</h2><input id="s" placeholder="Search name, mobile or project ID"><div id="list"></div>`;
   const draw=()=>{const t=$('#s').value.toLowerCase();$('#list').innerHTML=projects.filter(p=>[p.code,p.name,p.customers?.name,p.customers?.mobile].join(' ').toLowerCase().includes(t)).map(p=>`<a href="#" class="box" data-id="${p.id}"><b>${p.code} ${esc(p.customers?.name)}</b><br>${esc(p.name)}${by[p.id]?`, outstanding ${rs(by[p.id].outstanding)}`:''}</a>`).join('')||'<p>No projects found.</p>';
     document.querySelectorAll('[data-id]').forEach(a=>a.onclick=e=>{e.preventDefault();show(a.dataset.id)})};
-  $('#s').oninput=draw;draw();followUps(dues,projects);
+  $('#s').oninput=draw;draw();followUps(dues,projects);issueSummary();
 }
 
 async function followUps(dues,projects){
@@ -62,6 +62,37 @@ async function followUps(dues,projects){
     <form class="grid" data-m="${d.milestone_id}"><input name="remarks" placeholder="What did the customer say?" required><label>Next follow-up<input name="next_date" type="date" min="${day()}"></label><button>Save remark</button></form></details>`}).join('')||'<p>No follow-ups due.</p>';
   document.querySelectorAll('[data-m]').forEach(f=>f.onsubmit=async e=>{e.preventDefault();e.submitter.disabled=true;const v=vals(f);
     try{await q(db.from('follow_ups').insert({milestone_id:f.dataset.m,remarks:v.remarks,next_date:v.next_date||null}));home()}finally{e.submitter.disabled=false}});
+}
+
+const open_=x=>!['resolved','closed'].includes(x.status);
+const late=x=>open_(x)&&x.due_on&&x.due_on<day();
+async function issueSummary(){
+  const l=(await q(db.from('issues').select('status,priority,due_on'))).filter(open_);
+  $('#iss').innerHTML=`<a href="#" class="box" onclick="issues();return false">Pending issues: <b>${l.length}</b>, high priority ${l.filter(x=>x.priority==='high').length}, <span class="late">overdue ${l.filter(late).length}</span></a>`;
+}
+
+async function issues(pid,closed){
+  const[all,projects,staffList,log]=await Promise.all([q(db.from('issues').select('*').order('raised_at',{ascending:false})),q(db.from('projects').select('*,customers(name)')),q(db.from('employees').select('*')),q(db.from('issue_log').select('*').order('at'))]);
+  const name=id=>esc(staffList.find(s=>s.id===id)?.full_name||'Not assigned');
+  const people=(p,cur)=>'<option value="">Not assigned</option>'+staffList.filter(s=>s.active&&(['super_admin','management','accounts'].includes(s.role)||s.id===p?.salesperson_id||s.id===p?.supervisor_id)).map(s=>`<option value="${s.id}" ${s.id===cur?'selected':''}>${esc(s.full_name)}</option>`).join('');
+  const list=all.filter(x=>(!pid||x.project_id===pid)&&(closed||open_(x))).sort((a,b)=>late(b)-late(a));
+  const states=['new','assigned','in_progress','waiting_vendor','waiting_customer','on_hold','resolved','closed'];
+  const cats=['Material not ordered','Material dispatch pending','Delivery delay','Material damaged','Wrong material delivered','Measurement pending','Installation pending','Customer approval pending','Vendor coordination pending','Site-related problem','Other'];
+  app.innerHTML=`<h2>Raise an issue</h2><form id="f" class="box grid"><select name="project_id" required>${projects.map(p=>`<option value="${p.id}" ${p.id===pid?'selected':''}>${p.code} ${esc(p.customers?.name)}</option>`).join('')}</select><select name="category">${cats.map(c=>`<option>${c}</option>`).join('')}</select><input name="description" placeholder="What is the problem?" required><select name="assigned_to"></select><input name="vendor" placeholder="Department or vendor"><select name="priority"><option value="medium">Medium priority</option><option value="high">High priority</option><option value="low">Low priority</option></select><label>Resolve by<input name="due_on" type="date"></label><button>Raise issue</button></form>
+  <h2>${closed?'All':'Pending'} issues</h2><button id="t">${closed?'Show pending only':'Include resolved and closed'}</button>
+  ${list.map(x=>{const p=projects.find(y=>y.id===x.project_id),can=admin()||x.assigned_to===me.id;
+    return `<details class="box"><summary class="${late(x)?'late':''}"><b>#${x.id} ${p?.code} ${esc(p?.customers?.name)}</b>: ${esc(x.category)}, ${label(x.status)}${late(x)?' (overdue)':''}</summary>
+    <p>${esc(x.description)}<br>Priority: ${esc(x.priority)}. Assigned to: ${name(x.assigned_to)}. Vendor: ${esc(x.vendor||'none')}. Resolve by: ${x.due_on||'not set'}. Raised by ${name(x.raised_by)}.</p>
+    ${log.filter(l=>l.issue_id===x.id).map(l=>`<p>${new Date(l.at).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})}, ${name(l.by_id)}: ${l.old_status?label(l.old_status)+' to ':''}${label(l.new_status)}. ${esc(l.remarks)}</p>`).join('')}
+    ${can?`<form class="grid" data-i="${x.id}"><select name="status">${states.map(v=>`<option value="${v}" ${v===x.status?'selected':''}>${label(v)}</option>`).join('')}</select>${admin()?`<select name="assigned_to">${people(p,x.assigned_to)}</select>`:''}<input name="latest_remarks" placeholder="Remarks" required><button>Update issue</button></form>`:''}</details>`}).join('')||'<p>No issues.</p>'}`;
+  const f=$('#f'),fill=()=>f.assigned_to.innerHTML=people(projects.find(p=>p.id===f.project_id.value));
+  fill();f.project_id.onchange=fill;
+  $('#t').onclick=()=>issues(pid,!closed);
+  f.onsubmit=async e=>{e.preventDefault();e.submitter.disabled=true;const v=vals(f);
+    try{await q(db.from('issues').insert({...v,assigned_to:v.assigned_to||null,due_on:v.due_on||null,status:v.assigned_to?'assigned':'new',latest_remarks:'Issue raised'}));issues(pid,closed)}finally{e.submitter.disabled=false}};
+  document.querySelectorAll('[data-i]').forEach(u=>u.onsubmit=async e=>{e.preventDefault();const v=vals(u),x=all.find(y=>y.id==u.dataset.i);
+    if('assigned_to' in v){v.assigned_to=v.assigned_to||null;if(v.assigned_to!==x.assigned_to)v.latest_remarks=`Reassigned to ${u.assigned_to.selectedOptions[0].text}. ${v.latest_remarks}`}
+    await q(db.from('issues').update(v).eq('id',x.id));issues(pid,closed)});
 }
 
 async function staff(){
@@ -89,7 +120,7 @@ async function show(id){
   const[p,items,dues,pays]=await Promise.all([q(db.from('projects').select('*,customers(*)').eq('id',id).single()),q(db.from('project_items').select('*,categories(name)').eq('project_id',id)),q(db.from('dues').select('*').eq('project_id',id)),q(db.from('payments').select('*').eq('project_id',id).order('created_at'))]);
   const cat=i=>items.find(x=>x.id===i)?.categories.name;
   app.innerHTML=`<h2>${p.code} ${esc(p.name)}</h2><p>${esc(p.customers.name)}, ${esc(p.customers.mobile)}<br>${esc(p.site_address)}</p>
-  <h2>Products</h2>${items.map(i=>`<div class="box grid"><b>${esc(i.categories.name)}</b><select data-item="${i.id}">${stages.map(s=>`<option value="${s}" ${s===i.stage?'selected':''}>${label(s)}</option>`).join('')}</select></div>`).join('')}
+  <button onclick="issues('${id}')">Issues for this project</button><h2>Products</h2>${items.map(i=>`<div class="box grid"><b>${esc(i.categories.name)}</b><select data-item="${i.id}">${stages.map(s=>`<option value="${s}" ${s===i.stage?'selected':''}>${label(s)}</option>`).join('')}</select></div>`).join('')}
   <h2>Pending milestones</h2>${dues.map(d=>`<div class="box ${d.overdue?'late':''}">${esc(cat(d.item_id))}: ${esc(d.name)}, ${rs(d.pending)} ${d.overdue?'(overdue)':d.due_now?'(due now)':''}</div>`).join('')||'<p>Nothing pending.</p>'}
   <h2>Record a payment</h2><form id="f" class="box grid"><select name="item_id">${items.map(i=>`<option value="${i.id}">${esc(i.categories.name)}</option>`).join('')}</select><input name="amount" type="number" step="0.01" min="0.01" placeholder="Amount" required><input name="paid_on" type="date" value="${day()}" required><select name="mode"><option value="upi">UPI</option><option value="bank">Bank transfer</option><option value="cheque">Cheque</option><option value="cash">Cash</option><option value="other">Other</option></select><input name="reference" placeholder="Reference or receipt no." required><input name="bank" placeholder="Bank"><button>Record payment</button></form>
   <h2>Payment history</h2>${pays.map(x=>`<div class="box">${x.paid_on}, ${rs(x.amount)} by ${x.mode}, ref ${esc(x.reference)}: <b>${x.status}</b> ${checker()?(x.status==='pending'?`<button data-p="${x.id}" data-d="verified">Verify</button> <button data-p="${x.id}" data-d="rejected">Reject</button>`:x.status==='verified'?`<button data-p="${x.id}" data-d="reversed">Reverse</button>`:''):''}</div>`).join('')||'<p>No payments yet.</p>'}`;
