@@ -33,7 +33,7 @@ async function start(){
   if(!session){$('#nav').innerHTML='';app.innerHTML=`<form class="box" id="f"><h2>Sign in</h2><p><input name="email" type="email" placeholder="Email" required></p><p><input name="password" type="password" placeholder="Password" required></p><button>Sign in</button></form>`;
     $('#f').onsubmit=async e=>{e.preventDefault();await q(db.auth.signInWithPassword(vals(e.target)));start()};return}
   me=await q(db.from('employees').select('*').eq('id',session.user.id).maybeSingle());
-  $('#nav').innerHTML=`<button onclick="home()">Dashboard</button> <button onclick="db.auth.signOut().then(start)">Sign out</button>`;
+  $('#nav').innerHTML=`<button onclick="home()">Dashboard</button> ${me.role==='super_admin'?'<button onclick="staff()">Staff</button> ':''}<button onclick="db.auth.signOut().then(start)">Sign out</button>`;
   if(!me||!me.active){app.textContent='This account has no access. Ask the Super Admin.';return}
   home();
 }
@@ -45,10 +45,32 @@ async function home(){
   const sum=(a,k)=>a.reduce((t,x)=>t+Number(x[k]),0), by=Object.fromEntries(bal.map(b=>[b.id,b]));
   const cards=[['Order value',sum(bal,'billing')],['Received',sum(bal,'received')],['Outstanding',sum(bal,'outstanding')],['Overdue',sum(dues.filter(d=>d.overdue),'pending')],['Due in 7 days',sum(dues.filter(d=>d.due_on>=day()&&d.due_on<=day(7)),'pending')]];
   app.innerHTML=`<div class="grid">${cards.map(c=>`<div class="box">${c[0]}<div class="fig ${c[0]==='Overdue'?'late':''}">${rs(c[1])}</div></div>`).join('')}</div>
-  ${admin()?'<button onclick="newOrder()">Add order</button>':''}<h2>Projects</h2><input id="s" placeholder="Search name, mobile or project ID"><div id="list"></div>`;
+  ${admin()?'<button onclick="newOrder()">Add order</button>':''}<h2>Collections to follow up</h2><div id="fu"></div><h2>Projects</h2><input id="s" placeholder="Search name, mobile or project ID"><div id="list"></div>`;
   const draw=()=>{const t=$('#s').value.toLowerCase();$('#list').innerHTML=projects.filter(p=>[p.code,p.name,p.customers?.name,p.customers?.mobile].join(' ').toLowerCase().includes(t)).map(p=>`<a href="#" class="box" data-id="${p.id}"><b>${p.code} ${esc(p.customers?.name)}</b><br>${esc(p.name)}${by[p.id]?`, outstanding ${rs(by[p.id].outstanding)}`:''}</a>`).join('')||'<p>No projects found.</p>';
     document.querySelectorAll('[data-id]').forEach(a=>a.onclick=e=>{e.preventDefault();show(a.dataset.id)})};
-  $('#s').oninput=draw;draw();
+  $('#s').oninput=draw;draw();followUps(dues,projects);
+}
+
+async function followUps(dues,projects){
+  const notes=await q(db.from('follow_ups').select('*,employees(full_name)').order('at',{ascending:false}));
+  const of=d=>notes.filter(n=>n.milestone_id===d.milestone_id);
+  const list=dues.filter(d=>d.due_now||d.overdue||(of(d)[0]?.next_date&&of(d)[0].next_date<=day())).sort((a,b)=>b.overdue-a.overdue);
+  $('#fu').innerHTML=list.map(d=>{const p=projects.find(x=>x.id===d.project_id),h=of(d);
+    return `<details class="box"><summary class="${d.overdue?'late':''}"><b>${p?.code} ${esc(p?.customers?.name)}</b>: ${esc(d.name)}, ${rs(d.pending)}${d.overdue?' (overdue)':''}${h[0]?.next_date?`, next follow-up ${h[0].next_date}`:''}</summary>
+    <p><a href="tel:${esc(p?.customers?.mobile)}">Call ${esc(p?.customers?.mobile)}</a></p>
+    ${h.map(n=>`<p>${new Date(n.at).toLocaleDateString('en-IN',{timeZone:'Asia/Kolkata'})}, ${esc(n.employees?.full_name)}: ${esc(n.remarks)}</p>`).join('')}
+    <form class="grid" data-m="${d.milestone_id}"><input name="remarks" placeholder="What did the customer say?" required><label>Next follow-up<input name="next_date" type="date" min="${day()}"></label><button>Save remark</button></form></details>`}).join('')||'<p>No follow-ups due.</p>';
+  document.querySelectorAll('[data-m]').forEach(f=>f.onsubmit=async e=>{e.preventDefault();e.submitter.disabled=true;const v=vals(f);
+    try{await q(db.from('follow_ups').insert({milestone_id:f.dataset.m,remarks:v.remarks,next_date:v.next_date||null}));home()}finally{e.submitter.disabled=false}});
+}
+
+async function staff(){
+  const list=await q(db.from('employees').select('*').order('full_name'));
+  const roles=['salesperson','supervisor','accounts','management','super_admin'];
+  app.innerHTML=`<h2>Staff</h2>${list.map(x=>`<div class="box"><b>${esc(x.full_name)}</b>, ${label(x.role)}, ${x.active?'active':'deactivated'} ${x.id!==me.id?`<button data-e="${x.id}">${x.active?'Deactivate':'Reactivate'}</button>`:''}</div>`).join('')}
+  <h2>Give access</h2><p>First add the email in Supabase under Authentication, Users.</p><form id="f" class="box grid"><input name="p_email" type="email" placeholder="Email" required><input name="p_name" placeholder="Name" required><select name="p_role">${roles.map(r=>`<option value="${r}">${label(r)}</option>`).join('')}</select><button>Give access</button></form>`;
+  document.querySelectorAll('[data-e]').forEach(b=>b.onclick=async()=>{const x=list.find(y=>y.id===b.dataset.e);if(!confirm(b.textContent+' '+x.full_name+'?'))return;await q(db.from('employees').update({active:!x.active}).eq('id',x.id));staff()});
+  $('#f').onsubmit=async e=>{e.preventDefault();await q(db.rpc('add_staff',vals(e.target)));staff()};
 }
 
 async function newOrder(){
