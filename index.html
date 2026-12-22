@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Badayas Kitchen</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..125,400..700&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.min.js"></script>
+<style>
+:root{color-scheme:light;--ink:#22302f;--stone:#eceeeb;--card:#fff;--line:#cfd4ce;--brand:#1f5c55;--late:#a3361f}
+*{box-sizing:border-box}body{margin:0;font:15px/1.45 Archivo,system-ui,sans-serif;background:var(--stone);color:var(--ink)}
+header{background:var(--brand);color:#fff;padding:12px 16px;display:flex;gap:8px;align-items:center}header b{flex:1;font-stretch:115%;font-size:18px}
+main{max-width:860px;margin:auto;padding:16px}h2{font-size:17px;margin:22px 0 8px}
+input,select,button{font:inherit;padding:9px;border:1px solid var(--line);border-radius:4px;width:100%;background:#fff;color:var(--ink)}
+button{background:var(--brand);color:#fff;border:0;width:auto;cursor:pointer}
+.box{background:var(--card);border:1px solid var(--line);padding:12px;margin-bottom:8px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-bottom:8px}
+.fig{font-size:21px;font-weight:700}.late{color:var(--late)}a{color:var(--brand);text-decoration:none;display:block}
+</style></head><body>
+<header><b>Badayas Kitchen</b><span id="nav"></span></header><main id="app">Loading…</main>
+<script>
+const db=supabase.createClient('https://suhukfjerodhhixmkgsd.supabase.co','sb_publishable_xID2Y6c8bRi2QaIW_potHA__lz4Tzgh');
+const $=s=>document.querySelector(s), app=$('#app');
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const rs=n=>'₹'+Number(n||0).toLocaleString('en-IN',{maximumFractionDigits:2});
+const day=(add=0)=>new Date(Date.now()+add*864e5).toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'});
+const q=async p=>{const{data,error}=await p;if(error){alert(error.code==='23505'?'This reference number is already recorded.':error.message);throw error}return data};
+const opts=(a,f='name')=>a.map(x=>`<option value="${x.id}">${esc(x[f])}</option>`).join('');
+const vals=el=>Object.fromEntries([...el.querySelectorAll('[name]')].map(i=>[i.name,i.value.trim()]));
+const stages=['confirmed','procurement','ready_to_dispatch','delivered','installation','installed','handed_over'];
+const label=s=>esc(s.replaceAll('_',' '));
+let me;
+
+async function start(){
+  const{data:{session}}=await db.auth.getSession();
+  if(!session){$('#nav').innerHTML='';app.innerHTML=`<form class="box" id="f"><h2>Sign in</h2><p><input name="email" type="email" placeholder="Email" required></p><p><input name="password" type="password" placeholder="Password" required></p><button>Sign in</button></form>`;
+    $('#f').onsubmit=async e=>{e.preventDefault();await q(db.auth.signInWithPassword(vals(e.target)));start()};return}
+  me=await q(db.from('employees').select('*').eq('id',session.user.id).maybeSingle());
+  $('#nav').innerHTML=`<button onclick="home()">Dashboard</button> <button onclick="db.auth.signOut().then(start)">Sign out</button>`;
+  if(!me||!me.active){app.textContent='This account has no access. Ask the Super Admin.';return}
+  home();
+}
+const admin=()=>['super_admin','management'].includes(me.role);
+const checker=()=>['super_admin','accounts'].includes(me.role);
+
+async function home(){
+  const[bal,dues,projects]=await Promise.all([q(db.from('project_balances').select('*')),q(db.from('dues').select('*')),q(db.from('projects').select('*,customers(name,mobile)').order('created_at',{ascending:false}))]);
+  const sum=(a,k)=>a.reduce((t,x)=>t+Number(x[k]),0), by=Object.fromEntries(bal.map(b=>[b.id,b]));
+  const cards=[['Order value',sum(bal,'billing')],['Received',sum(bal,'received')],['Outstanding',sum(bal,'outstanding')],['Overdue',sum(dues.filter(d=>d.overdue),'pending')],['Due in 7 days',sum(dues.filter(d=>d.due_on>=day()&&d.due_on<=day(7)),'pending')]];
+  app.innerHTML=`<div class="grid">${cards.map(c=>`<div class="box">${c[0]}<div class="fig ${c[0]==='Overdue'?'late':''}">${rs(c[1])}</div></div>`).join('')}</div>
+  ${admin()?'<button onclick="newOrder()">Add order</button>':''}<h2>Projects</h2><input id="s" placeholder="Search name, mobile or project ID"><div id="list"></div>`;
+  const draw=()=>{const t=$('#s').value.toLowerCase();$('#list').innerHTML=projects.filter(p=>[p.code,p.name,p.customers?.name,p.customers?.mobile].join(' ').toLowerCase().includes(t)).map(p=>`<a href="#" class="box" data-id="${p.id}"><b>${p.code} ${esc(p.customers?.name)}</b><br>${esc(p.name)}${by[p.id]?`, outstanding ${rs(by[p.id].outstanding)}`:''}</a>`).join('')||'<p>No projects found.</p>';
+    document.querySelectorAll('[data-id]').forEach(a=>a.onclick=e=>{e.preventDefault();show(a.dataset.id)})};
+  $('#s').oninput=draw;draw();
+}
+
+async function newOrder(){
+  const[cats,staff]=await Promise.all([q(db.from('categories').select('*').eq('active',true)),q(db.from('employees').select('*').eq('active',true))]);
+  const who=r=>'<option value="">Not assigned</option>'+opts(staff.filter(s=>s.role===r),'full_name');
+  const ms=(n='',p='',d='',s='')=>`<div class="grid ms"><input name="name" placeholder="Milestone" value="${n}" required><input name="pct" type="number" step="any" min="0.01" placeholder="%" value="${p}" required><input name="due_on" type="date" value="${d}"><select name="stage"><option value="">Due by date only</option>${stages.map(x=>`<option value="${x}" ${x===s?'selected':''}>When ${label(x)}</option>`).join('')}</select></div>`;
+  app.innerHTML=`<form id="f"><h2>New order</h2><div class="box grid" id="head"><input name="customer" placeholder="Customer name" required><input name="mobile" placeholder="Mobile" required><input name="project" placeholder="Project name" required><input name="site" placeholder="Site address"><label>Salesperson<select name="salesperson">${who('salesperson')}</select></label><label>Supervisor<select name="supervisor">${who('supervisor')}</select></label></div><div id="items"></div><button type="button" id="add">Add another product</button> <button>Save order</button></form>`;
+  const add=()=>{const e=document.createElement('div');e.className='box item';e.innerHTML=`<div class="grid"><select name="category">${opts(cats)}</select><input name="description" placeholder="Specification"><input name="amount" type="number" step="0.01" min="1" placeholder="Amount before GST" required><label>GST %<input name="gst" type="number" step="0.01" min="0" value="18" required></label></div>${ms('Advance',50,day())}${ms('Before dispatch',40,'','ready_to_dispatch')}${ms('After installation',10,'','installed')}`;$('#items').append(e)};
+  add();$('#add').onclick=add;
+  $('#f').onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;
+    const items=[...document.querySelectorAll('.item')].map(el=>({...vals(el.firstElementChild),milestones:[...el.querySelectorAll('.ms')].map(vals)}));
+    try{await q(db.rpc('create_order',{d:{...vals($('#head')),items}}));home()}finally{b.disabled=false}};
+}
+
+async function show(id){
+  const[p,items,dues,pays]=await Promise.all([q(db.from('projects').select('*,customers(*)').eq('id',id).single()),q(db.from('project_items').select('*,categories(name)').eq('project_id',id)),q(db.from('dues').select('*').eq('project_id',id)),q(db.from('payments').select('*').eq('project_id',id).order('created_at'))]);
+  const cat=i=>items.find(x=>x.id===i)?.categories.name;
+  app.innerHTML=`<h2>${p.code} ${esc(p.name)}</h2><p>${esc(p.customers.name)}, ${esc(p.customers.mobile)}<br>${esc(p.site_address)}</p>
+  <h2>Products</h2>${items.map(i=>`<div class="box grid"><b>${esc(i.categories.name)}</b><select data-item="${i.id}">${stages.map(s=>`<option value="${s}" ${s===i.stage?'selected':''}>${label(s)}</option>`).join('')}</select></div>`).join('')}
+  <h2>Pending milestones</h2>${dues.map(d=>`<div class="box ${d.overdue?'late':''}">${esc(cat(d.item_id))}: ${esc(d.name)}, ${rs(d.pending)} ${d.overdue?'(overdue)':d.due_now?'(due now)':''}</div>`).join('')||'<p>Nothing pending.</p>'}
+  <h2>Record a payment</h2><form id="f" class="box grid"><select name="item_id">${items.map(i=>`<option value="${i.id}">${esc(i.categories.name)}</option>`).join('')}</select><input name="amount" type="number" step="0.01" min="0.01" placeholder="Amount" required><input name="paid_on" type="date" value="${day()}" required><select name="mode"><option value="upi">UPI</option><option value="bank">Bank transfer</option><option value="cheque">Cheque</option><option value="cash">Cash</option><option value="other">Other</option></select><input name="reference" placeholder="Reference or receipt no." required><input name="bank" placeholder="Bank"><button>Record payment</button></form>
+  <h2>Payment history</h2>${pays.map(x=>`<div class="box">${x.paid_on}, ${rs(x.amount)} by ${x.mode}, ref ${esc(x.reference)}: <b>${x.status}</b> ${checker()?(x.status==='pending'?`<button data-p="${x.id}" data-d="verified">Verify</button> <button data-p="${x.id}" data-d="rejected">Reject</button>`:x.status==='verified'?`<button data-p="${x.id}" data-d="reversed">Reverse</button>`:''):''}</div>`).join('')||'<p>No payments yet.</p>'}`;
+  document.querySelectorAll('[data-item]').forEach(s=>s.onchange=async()=>{await q(db.rpc('set_stage',{i:s.dataset.item,s:s.value}));show(id)});
+  document.querySelectorAll('[data-d]').forEach(b=>b.onclick=async()=>{const d=b.dataset.d;const reason=d==='verified'?null:prompt('Reason');if(d!=='verified'&&!reason)return;await q(db.rpc('review_payment',{p:b.dataset.p,decision:d,reason}));show(id)});
+  $('#f').onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{await q(db.from('payments').insert({...vals(e.target),project_id:id}));show(id)}finally{b.disabled=false}};
+}
+start();
+</script></body></html>
